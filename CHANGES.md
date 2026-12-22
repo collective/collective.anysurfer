@@ -5,7 +5,10 @@
 ## 2.0.1 (unreleased)
 
 
-- Nothing changed yet.
+- Port the transform from BeautifulSoup to lxml. It reuses the tree of the
+  theming transform instead of parsing the page again. Drop the
+  `beautifulsoup4` dependency, add `repoze.xmliter`.
+  [remdub]
 
 
 ## 2.0.0 (2026-11-18)

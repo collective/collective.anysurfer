@@ -39,7 +39,6 @@ dependencies = [
     "Products.GenericSetup",
     "Products.PortalTransforms",
     "Zope",
-    "beautifulsoup4",
     "collective.z3cform.datagridfield",
     "lxml",
     "plone.api",
@@ -53,6 +52,7 @@ dependencies = [
     "plone.registry",
     "plone.theme",
     "plone.transformchain",
+    "repoze.xmliter",
     "z3c.jbot",
 ]
 keywords = ["Python", "Plone", "accessibility", "Anysurfer"]
@@ -198,8 +198,7 @@ Zope = [
 ]
 python-dateutil = ['dateutil']
 pytest-plone = ['pytest', 'zope.pytestlayer', 'plone.testing', 'plone.app.testing']
-ignore-packages = ['zestreleaser.towncrier', 'zest.releaser', 'zope.testrunner', 'Products.CMFPlone', 'lxml']
-beautifulsoup4 = ['bs4']
+ignore-packages = ['zestreleaser.towncrier', 'zest.releaser', 'zope.testrunner', 'Products.CMFPlone']
 
 ##
 # Add extra configuration options in .meta.toml:
