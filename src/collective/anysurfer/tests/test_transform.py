@@ -48,6 +48,16 @@ class TestTransform(unittest.TestCase):
         result = self.transform.transformUnicode(body, "utf-8")
         self.assertEqual(str(result), f"<html><body>{expected}</body></html>")
 
+    def assertUnchanged(self, body, encoding):
+        """The publisher only leaves the response alone if it gets back the
+        same object. Otherwise it decodes the body as UTF-8, which can fail.
+        """
+        chunks = [body]
+        text = body.decode(encoding)
+        self.assertIs(self.transform.transformIterable(chunks, encoding), chunks)
+        self.assertIs(self.transform.transformBytes(body, encoding), body)
+        self.assertIs(self.transform.transformUnicode(text, encoding), text)
+
     def test_remove_empty_lists(self):
         self.assertBody(
             '<div>a<ul class="navTree"></ul>b<b>c</b>d<ul></ul>e</div>',
@@ -88,6 +98,14 @@ class TestTransform(unittest.TestCase):
             '<div class="a" replacetag="h2">x<b>y</b></div>after',
             '<h2 class="a">x<b>y</b></h2>after',
         )
+
+    def test_replace_tags_invalid_name(self):
+        # An exception here would discard the work of all the transforms
+        for name in ("", "bad tag"):
+            self.assertBody(
+                f'<div replacetag="{name}">x</div><img src="a">',
+                '<div>x</div><img src="a" alt="">',
+            )
 
     def test_change_news_images_alt(self):
         self.assertBody(
@@ -142,12 +160,11 @@ class TestTransform(unittest.TestCase):
         for body in (b"", b" \n", b"<!-- comment -->"):
             result = self.transform.transformIterable(iter([body]), "utf-8")
             self.assertEqual(result, [body])
+            self.assertUnchanged(body, "utf-8")
 
     def test_unknown_encoding(self):
-        result = self.transform.transformIterable([b"<img>"], "unknown")
-        self.assertEqual(result, [b"<img>"])
+        self.assertUnchanged("<p>é</p>".encode("latin-1"), "latin-1")
 
     def test_not_html(self):
         self.request.response.setHeader("Content-Type", "application/json")
-        result = ["<img>"]
-        self.assertIs(self.transform.transformIterable(result, "utf-8"), result)
+        self.assertUnchanged(b"<img>", "utf-8")

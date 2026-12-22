@@ -87,7 +87,12 @@ def replace_tags(root):
     """
     tags = [tag for tag in root.iter("*") if "replacetag" in tag.attrib]
     for tag in tags:
-        tag.tag = tag.attrib.pop("replacetag")
+        name = tag.attrib.pop("replacetag")
+        try:
+            tag.tag = name
+        except ValueError:
+            # Empty or invalid name: keep the original tag
+            pass
 
 
 def change_news_images_alt(root):
@@ -150,15 +155,17 @@ class AnySurfer:
         return True
 
     def transformBytes(self, result, encoding):
-        return self.transformIterable([result], encoding)
+        transformed = self.transformIterable([result], encoding)
+        return transformed if isinstance(transformed, XMLSerializer) else result
 
     def transformUnicode(self, result, encoding):
-        return self.transformIterable([result], encoding)
+        transformed = self.transformIterable([result], encoding)
+        return transformed if isinstance(transformed, XMLSerializer) else result
 
     def transformIterable(self, result, encoding):
         if not self.applyTransform():
             return result
-        if not isinstance(result, XMLSerializer):
+        if not isinstance(result, (list, XMLSerializer)):
             # Parsing consumes iterators, and we may have to return the result
             result = list(result)
         try:
