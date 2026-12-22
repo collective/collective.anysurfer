@@ -1,7 +1,11 @@
-from bs4 import BeautifulSoup
 from collective.anysurfer import _
+from functools import partial
+from lxml import etree
+from lxml import html
 from plone import api
 from plone.transformchain.interfaces import ITransform
+from repoze.xmliter.serializer import XMLSerializer
+from repoze.xmliter.utils import getXMLSerializer
 from zope.component import adapts
 from zope.component.hooks import getSite
 from zope.i18n import translate
@@ -9,19 +13,36 @@ from zope.interface import implementer
 from zope.interface import Interface
 
 
-def remove_empty_lists(soup):
+def has_class(tag, name):
+    return name in tag.get("class", "").split()
+
+
+def detach(tag):
+    """Remove a tag from its parent, but keep the text that follows it.
+
+    lxml stores that text on the tag itself (``tail``).
+    """
+    parent = tag.getparent()
+    if tag.tail:
+        previous = tag.getprevious()
+        if previous is None:
+            parent.text = (parent.text or "") + tag.tail
+        else:
+            previous.tail = (previous.tail or "") + tag.tail
+        tag.tail = None
+    parent.remove(tag)
+
+
+def remove_empty_lists(root):
     """
     <ul class="navTree navTreeLevel1"></ul>
     """
-    empty_tags = soup.findAll(
-        lambda tag: tag.name == "ul"
-        and not tag.contents
-        and (tag.string is None or not tag.string.strip())
-    )
-    [empty_tag.extract() for empty_tag in empty_tags]
+    empty_tags = [tag for tag in root.iter("ul") if len(tag) == 0 and not tag.text]
+    for tag in empty_tags:
+        detach(tag)
 
 
-def fill_required_titles(soup):
+def fill_required_titles(root):
     """
       <span class="required" title="Required">\xa0</span>
     -->
@@ -29,18 +50,17 @@ def fill_required_titles(soup):
     """
     current_lang = api.portal.get_current_language()[:2]
     translated_required = translate(_("Required"), target_language=current_lang)
-    required_tags = soup.findAll(
-        lambda tag: tag.name == "span"
-        and tag.has_attr("title")
-        and tag["title"] == translated_required
-        and tag.has_attr("class")
-        and "required" in tag["class"]
-    )
+    required_tags = [
+        tag
+        for tag in root.iter("span")
+        if tag.get("title") == translated_required and has_class(tag, "required")
+    ]
     for tag in required_tags:
-        tag.string = f" ({translated_required})"
+        del tag[:]
+        tag.text = f" ({translated_required})"
 
 
-def assemble_required_labels(soup):
+def assemble_required_labels(root):
     """
       <label for="message">Message</label>
       <span class="fieldRequired" title="Required">(Required)</span>
@@ -49,37 +69,37 @@ def assemble_required_labels(soup):
         <span class="fieldRequired" title="Required">(Required)</span>
       </label>
     """
-    labels = soup.findAll(lambda tag: tag.name == "label" and tag.has_attr("for"))
+    labels = [tag for tag in root.iter("label") if "for" in tag.attrib]
     for label in labels:
-        next_tag = label.find_next_sibling(["label", "span"])
-        if not next_tag or next_tag.name != "span":
+        next_tag = next(label.itersiblings("label", "span"), None)
+        if next_tag is None or next_tag.tag != "span":
             continue
-        if next_tag.has_attr("class") and "fieldRequired" in next_tag["class"]:
+        if has_class(next_tag, "fieldRequired"):
+            detach(next_tag)
             label.append(next_tag)
 
 
-def replace_tags(soup):
+def replace_tags(root):
     """
       <div replacetag="h2">
     -->
       <h2>
     """
-    tags = soup.findAll(lambda tag: tag.has_attr("replacetag"))
+    tags = [tag for tag in root.iter("*") if "replacetag" in tag.attrib]
     for tag in tags:
-        replacing_tag = tag["replacetag"]
-        tag.name = replacing_tag
-        del tag["replacetag"]
+        name = tag.attrib.pop("replacetag")
+        try:
+            tag.tag = name
+        except ValueError:
+            # Empty or invalid name: keep the original tag
+            pass
 
 
-def change_news_images_alt(soup):
+def change_news_images_alt(root):
     """
     We may not have the news title as alt
     """
-    image_tags = soup.findAll(
-        lambda tag: tag.name == "img"
-        and tag.has_attr("class")
-        and "newsImage" in tag["class"]
-    )
+    image_tags = [tag for tag in root.iter("img") if has_class(tag, "newsImage")]
     if not image_tags:
         return
     current_lang = api.portal.get_current_language()[:2]
@@ -88,16 +108,30 @@ def change_news_images_alt(soup):
         target_language=current_lang,
     )
     for tag in image_tags:
-        tag["alt"] = translated_news_alt
+        tag.set("alt", translated_news_alt)
 
 
-def add_alt_on_all_images(soup):
+def add_alt_on_all_images(root):
     """
     We need to have at alt on every images
     """
-    image_tags = soup.findAll(lambda tag: tag.name == "img" and not tag.has_attr("alt"))
-    for tag in image_tags:
-        tag["alt"] = ""
+    for tag in root.iter("img"):
+        if "alt" not in tag.attrib:
+            tag.set("alt", "")
+
+
+def serialize_html(tree, encoding=None, **kwargs):
+    """Serialize as UTF-8 by default, like the publisher expects.
+
+    The default of lxml is ASCII with character references, which browsers do
+    not decode inside <script> and <style>.
+    """
+    return html.tostring(
+        tree,
+        encoding=encoding or "utf-8",
+        include_meta_content_type=True,
+        **kwargs,
+    )
 
 
 @implementer(ITransform)
@@ -121,40 +155,38 @@ class AnySurfer:
         return True
 
     def transformBytes(self, result, encoding):
-        if not self.applyTransform():
-            return result
-        soup = BeautifulSoup(result, "lxml", from_encoding=encoding)
-        remove_empty_lists(soup)
-        fill_required_titles(soup)
-        assemble_required_labels(soup)
-        replace_tags(soup)
-        change_news_images_alt(soup)
-        add_alt_on_all_images(soup)
-        return str(soup)
+        transformed = self.transformIterable([result], encoding)
+        return transformed if isinstance(transformed, XMLSerializer) else result
 
     def transformUnicode(self, result, encoding):
-        if not self.applyTransform():
-            return result
-        soup = BeautifulSoup(result, "lxml", from_encoding=encoding)
-        remove_empty_lists(soup)
-        fill_required_titles(soup)
-        assemble_required_labels(soup)
-        replace_tags(soup)
-        change_news_images_alt(soup)
-        add_alt_on_all_images(soup)
-        return str(soup)
+        transformed = self.transformIterable([result], encoding)
+        return transformed if isinstance(transformed, XMLSerializer) else result
 
     def transformIterable(self, result, encoding):
         if not self.applyTransform():
             return result
-        transformed = []
-        for r in result:
-            soup = BeautifulSoup(r, "lxml", from_encoding=encoding)
-            remove_empty_lists(soup)
-            fill_required_titles(soup)
-            assemble_required_labels(soup)
-            replace_tags(soup)
-            change_news_images_alt(soup)
-            add_alt_on_all_images(soup)
-            transformed.append(str(soup))
-        return transformed
+        if not isinstance(result, (list, XMLSerializer)):
+            # Parsing consumes iterators, and we may have to return the result
+            result = list(result)
+        try:
+            # Reuses the tree if a previous transform (theming) has parsed it
+            serializer = getXMLSerializer(
+                result,
+                parser=partial(html.HTMLParser, default_doctype=False),
+                serializer=serialize_html,
+                encoding=encoding,
+            )
+        except (AttributeError, etree.ParseError, LookupError):
+            # Nothing to parse (AttributeError with repoze.xmliter < 2), or an
+            # encoding that libxml2 does not know
+            return result
+        root = serializer.tree.getroot()
+        if root is None:
+            return result
+        remove_empty_lists(root)
+        fill_required_titles(root)
+        assemble_required_labels(root)
+        replace_tags(root)
+        change_news_images_alt(root)
+        add_alt_on_all_images(root)
+        return serializer
